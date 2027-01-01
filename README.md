@@ -19,7 +19,7 @@ A utility library and CLI for full-text search built on Tantivy and Lindera, wit
 
 ## Requirements
 
-- [Rust](https://www.rust-lang.org/tools/install) 1.85+ (edition 2024)
+- [Rust](https://www.rust-lang.org/tools/install) 1.89+ (edition 2024)
 
 ## Installation
 

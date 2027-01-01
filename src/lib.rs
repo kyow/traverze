@@ -309,7 +309,10 @@ impl Traverze {
         };
 
         let top_docs = searcher
-            .search(&parsed_query, &TopDocs::with_limit(options.limit))
+            .search(
+                &parsed_query,
+                &TopDocs::with_limit(options.limit).order_by_score(),
+            )
             .context("failed to run search")?;
 
         let mut snippet_generator = if let Some(snippet_options) = options.snippet {
@@ -377,10 +380,10 @@ impl Traverze {
                 let doc: tantivy::schema::TantivyDocument = store_reader
                     .get(doc_id)
                     .context("failed to load document")?;
-                if let Some(path) = doc.get_first(self.path_field).and_then(|v| v.as_str()) {
-                    if !path.is_empty() {
-                        paths.push(path.to_string());
-                    }
+                if let Some(path) = doc.get_first(self.path_field).and_then(|v| v.as_str())
+                    && !path.is_empty()
+                {
+                    paths.push(path.to_string());
                 }
             }
         }
