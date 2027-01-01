@@ -70,14 +70,14 @@ traverze search [--index-dir <DIR>] [--limit <N>] [--with-snippet] [--snippet-ma
 
 ```toml
 [dependencies]
-traverze = "0.3"
+traverze = "0.4"
 ```
 
 Lindera(IPADIC)トークナイザーを使う場合:
 
 ```toml
 [dependencies]
-traverze = { version = "0.3", features = ["tokenizer-lindera-ipadic"] }
+traverze = { version = "0.4", features = ["tokenizer-lindera-ipadic"] }
 ```
 
 ### 最小構成の例
