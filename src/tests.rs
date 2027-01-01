@@ -437,6 +437,8 @@ fn auto_cjk_query_on_lindera_index() {
 }
 
 // Issue #23: commit must transparently retry on transient PermissionDenied.
+// Issue #31: a `.del` file left behind by a failed commit must not block the
+// following commits.
 mod commit_retry {
     use std::path::Path;
     use std::sync::Arc;
@@ -446,16 +448,30 @@ mod commit_retry {
     use tantivy::directory::{
         Directory, FileHandle, RamDirectory, WatchCallback, WatchHandle, WritePtr,
     };
-    use tantivy::{Index, IndexSettings, TantivyError};
+    use tantivy::{Index, IndexSettings, IndexWriter, TantivyError, doc};
 
     /// Wraps a `RamDirectory` and fails the next `failures_left` segment
     /// file writes with `PermissionDenied`, simulating the antivirus
     /// interference from issue #23. Lockfiles are exempt so that writer
     /// creation (which must not be retried) always succeeds.
+    ///
+    /// Independently, the next `meta_failures_left` replacements of
+    /// `meta.json` fail the same way, which leaves the `.del` files of that
+    /// commit behind (issue #31). `collisions` counts the writes rejected
+    /// because such a file already exists.
     #[derive(Clone, Debug)]
     struct FailingDirectory {
         inner: RamDirectory,
         failures_left: Arc<AtomicUsize>,
+        meta_failures_left: Arc<AtomicUsize>,
+        collisions: Arc<AtomicUsize>,
+    }
+
+    /// Consumes one of the remaining failures, if there are any.
+    fn take_failure(failures_left: &AtomicUsize) -> bool {
+        failures_left
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
     }
 
     impl FailingDirectory {
@@ -463,6 +479,8 @@ mod commit_retry {
             Self {
                 inner: RamDirectory::create(),
                 failures_left: Arc::new(AtomicUsize::new(0)),
+                meta_failures_left: Arc::new(AtomicUsize::new(0)),
+                collisions: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -472,6 +490,18 @@ mod commit_retry {
 
         fn armed(&self) -> usize {
             self.failures_left.load(Ordering::SeqCst)
+        }
+
+        fn arm_meta(&self, failures: usize) {
+            self.meta_failures_left.store(failures, Ordering::SeqCst);
+        }
+
+        fn armed_meta(&self) -> usize {
+            self.meta_failures_left.load(Ordering::SeqCst)
+        }
+
+        fn collisions(&self) -> usize {
+            self.collisions.load(Ordering::SeqCst)
         }
     }
 
@@ -490,18 +520,17 @@ mod commit_retry {
 
         fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
             let is_lock = path.extension().is_some_and(|ext| ext == "lock");
-            if !is_lock
-                && self
-                    .failures_left
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-            {
+            if !is_lock && take_failure(&self.failures_left) {
                 return Err(OpenWriteError::wrap_io_error(
                     std::io::Error::from(std::io::ErrorKind::PermissionDenied),
                     path.to_path_buf(),
                 ));
             }
-            self.inner.open_write(path)
+            let result = self.inner.open_write(path);
+            if !is_lock && matches!(result, Err(OpenWriteError::FileAlreadyExists(_))) {
+                self.collisions.fetch_add(1, Ordering::SeqCst);
+            }
+            result
         }
 
         fn atomic_read(&self, path: &Path) -> Result<Vec<u8>, OpenReadError> {
@@ -509,6 +538,9 @@ mod commit_retry {
         }
 
         fn atomic_write(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+            if path == Path::new("meta.json") && take_failure(&self.meta_failures_left) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
             self.inner.atomic_write(path, data)
         }
 
@@ -529,6 +561,13 @@ mod commit_retry {
         )
         .unwrap();
         crate::Traverze::from_index(index, crate::TokenizerMode::Ngram).unwrap()
+    }
+
+    fn hits(engine: &crate::Traverze, query: &str) -> usize {
+        engine
+            .search(query, crate::SearchOptions::default())
+            .unwrap()
+            .len()
     }
 
     #[test]
@@ -582,23 +621,146 @@ mod commit_retry {
     }
 
     #[test]
-    fn transient_error_classification() {
+    fn index_recovers_from_denied_meta_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "before").unwrap();
+
+        let directory = FailingDirectory::new();
+        let engine = engine_on(directory.clone());
+        engine.index(std::slice::from_ref(&file)).unwrap();
+        std::fs::write(&file, "after").unwrap();
+        directory.arm_meta(1);
+
+        let count = engine.index(&[file]).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(directory.armed_meta(), 0, "injected failure did not fire");
+        assert_eq!(engine.list().unwrap().len(), 1);
+        assert_eq!(hits(&engine, "after"), 1);
+        assert_eq!(hits(&engine, "before"), 0);
+    }
+
+    #[test]
+    fn remove_recovers_from_denied_meta_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "hello world").unwrap();
+
+        let directory = FailingDirectory::new();
+        let engine = engine_on(directory.clone());
+        engine.index(std::slice::from_ref(&file)).unwrap();
+        directory.arm_meta(1);
+
+        let count = engine.remove(&[file]).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(directory.armed_meta(), 0, "injected failure did not fire");
+        assert!(engine.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn persistent_denied_meta_replacement_fails_after_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "hello world").unwrap();
+
+        let directory = FailingDirectory::new();
+        let engine = engine_on(directory.clone());
+        engine.index(std::slice::from_ref(&file)).unwrap();
+        directory.arm_meta(usize::MAX);
+
+        let err = engine.index(&[file]).unwrap_err();
+        assert!(
+            err.to_string().contains("after 2 retries"),
+            "unexpected error: {err:#}"
+        );
+        // The original cause is reported, not a collision with a leftover.
+        assert!(
+            matches!(
+                err.downcast_ref::<TantivyError>(),
+                Some(TantivyError::IoError(io_error))
+                    if io_error.kind() == std::io::ErrorKind::PermissionDenied
+            ),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn next_index_of_same_file_recovers_from_leftover_del_file() {
+        next_index_recovers_from_leftover_del_file("a.txt");
+    }
+
+    // Both files are in the same segment and take the same number of
+    // operations, so the second call needs the same `.del` file name.
+    #[test]
+    fn next_index_of_other_file_recovers_from_leftover_del_file() {
+        next_index_recovers_from_leftover_del_file("b.txt");
+    }
+
+    /// Lets an `index` call for `a.txt` fail for good, so that its `.del`
+    /// file is left behind, and then indexes `next`.
+    fn next_index_recovers_from_leftover_del_file(next: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = FailingDirectory::new();
+        let engine = engine_on(directory.clone());
+
+        // A single indexing thread puts both files into one segment.
+        let mut writer: IndexWriter = engine
+            .index
+            .writer_with_num_threads(1, crate::WRITER_HEAP_SIZE)
+            .unwrap();
+        for name in ["a.txt", "b.txt"] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, "before").unwrap();
+            let path_text = crate::normalize_path(&file).to_string_lossy().to_string();
+            writer
+                .add_document(doc!(
+                    engine.path_field => path_text,
+                    engine.contents_field => "before",
+                ))
+                .unwrap();
+        }
+        writer.commit().unwrap();
+        drop(writer);
+        assert_eq!(engine.index.searchable_segment_ids().unwrap().len(), 1);
+
+        directory.arm_meta(crate::COMMIT_RETRIES + 1);
+        engine.index(&[dir.path().join("a.txt")]).unwrap_err();
+        assert_eq!(directory.armed_meta(), 0, "injected failures did not fire");
+        let collisions = directory.collisions();
+
+        let next = dir.path().join(next);
+        std::fs::write(&next, "after").unwrap();
+        assert_eq!(engine.index(&[next]).unwrap(), 1);
+        assert!(
+            directory.collisions() > collisions,
+            "no `.del` file was left behind"
+        );
+        assert_eq!(engine.list().unwrap().len(), 2);
+        assert_eq!(hits(&engine, "after"), 1);
+        assert_eq!(hits(&engine, "before"), 1);
+    }
+
+    #[test]
+    fn retryable_error_classification() {
         use std::io;
 
         let perm = || io::Error::from(io::ErrorKind::PermissionDenied);
-        assert!(crate::is_transient_commit_error(&TantivyError::IoError(
+        assert!(crate::is_retryable_commit_error(&TantivyError::IoError(
             Arc::new(perm())
         )));
-        assert!(crate::is_transient_commit_error(
+        assert!(crate::is_retryable_commit_error(
             &TantivyError::OpenWriteError(OpenWriteError::wrap_io_error(perm(), "seg.idx".into()))
         ));
-        assert!(!crate::is_transient_commit_error(
+        assert!(crate::is_retryable_commit_error(
+            &TantivyError::OpenWriteError(OpenWriteError::FileAlreadyExists("seg.1.del".into()))
+        ));
+        assert!(!crate::is_retryable_commit_error(
             &TantivyError::OpenWriteError(OpenWriteError::wrap_io_error(
                 io::Error::from(io::ErrorKind::NotFound),
                 "seg.idx".into()
             ))
         ));
-        assert!(!crate::is_transient_commit_error(
+        assert!(!crate::is_retryable_commit_error(
             &TantivyError::IndexAlreadyExists
         ));
     }

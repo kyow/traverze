@@ -28,7 +28,8 @@ const TOKENIZER_NAME: &str = "traverze_ja";
 pub const DEFAULT_INDEX_DIR: &str = ".traverze-index";
 
 const WRITER_HEAP_SIZE: usize = 50_000_000;
-/// Number of times a commit is replayed after a transient failure (issue #23).
+/// Number of times a commit is replayed after a retryable failure (issues #23
+/// and #31).
 const COMMIT_RETRIES: usize = 2;
 const COMMIT_RETRY_BACKOFF: Duration = Duration::from_millis(100);
 
@@ -240,6 +241,11 @@ impl Traverze {
     /// `remove` both issue `delete_term` before any `add_document`, making
     /// them idempotent. The failed writer must be dropped before the next
     /// attempt so its lockfile is released.
+    ///
+    /// A commit that fails while replacing `meta.json` leaves its new `.del`
+    /// files behind, and a replay needs the same file names again (issue
+    /// #31). Each replay therefore garbage-collects first, which only removes
+    /// files that no segment refers to.
     fn commit_with_retry<F>(&self, apply: F) -> Result<usize>
     where
         F: Fn(&mut IndexWriter) -> Result<usize>,
@@ -249,10 +255,15 @@ impl Traverze {
                 .index
                 .writer::<tantivy::schema::TantivyDocument>(WRITER_HEAP_SIZE)
                 .context("failed to create index writer")?;
+            if attempt > 0 {
+                // Best effort: if a leftover file could not be removed, the
+                // commit below fails and reports it.
+                let _ = writer.garbage_collect_files().wait();
+            }
             let count = apply(&mut writer)?;
             match writer.commit() {
                 Ok(_) => return Ok(count),
-                Err(err) if attempt < COMMIT_RETRIES && is_transient_commit_error(&err) => {
+                Err(err) if attempt < COMMIT_RETRIES && is_retryable_commit_error(&err) => {
                     drop(writer);
                     std::thread::sleep(COMMIT_RETRY_BACKOFF * (attempt as u32 + 1));
                 }
@@ -446,13 +457,18 @@ fn build_auto_query(index: &Index, field: Field, query: &str) -> Result<Option<B
     Ok(Some(Box::new(BooleanQuery::new(clauses))))
 }
 
-/// Returns `true` for commit errors caused by a transient
-/// `PermissionDenied`, e.g. an antivirus scanner briefly holding a freshly
-/// written segment file on Windows (issue #23). Tantivy's error variants do
-/// not expose the underlying `io::Error` via `source()`, so the variants
-/// carrying one are matched directly.
-fn is_transient_commit_error(err: &TantivyError) -> bool {
+/// Returns `true` for commit errors that a replay can recover from:
+///
+/// - A transient `PermissionDenied`, e.g. an antivirus scanner briefly holding
+///   a freshly written segment file on Windows (issue #23).
+/// - `FileAlreadyExists`, caused by a `.del` file that an earlier failed commit
+///   left behind (issue #31). The replay removes it first.
+///
+/// Tantivy's error variants do not expose the underlying `io::Error` via
+/// `source()`, so the variants carrying one are matched directly.
+fn is_retryable_commit_error(err: &TantivyError) -> bool {
     let kind = match err {
+        TantivyError::OpenWriteError(OpenWriteError::FileAlreadyExists(_)) => return true,
         TantivyError::IoError(io_error) => Some(io_error.kind()),
         TantivyError::OpenWriteError(OpenWriteError::IoError { io_error, .. })
         | TantivyError::OpenReadError(OpenReadError::IoError { io_error, .. }) => {
