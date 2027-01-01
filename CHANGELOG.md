@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `QueryPreprocess::Auto` now builds the search query directly as a `BooleanQuery` from the analyzed tokens instead of assembling a query string that is re-parsed by the query parser, removing the quoting/escaping layer; result sets and scores may shift in edge cases
+- The minimum supported Rust version is now 1.89 (previously 1.85), as required by the updated dependencies
+- Updated `tantivy` from 0.25 to 0.27, and `lindera` and `lindera-tantivy` from 2.x to 7.5; indexes created by 0.3.0 can still be searched and updated
+- With `tokenizer-lindera-ipadic`, some Japanese text is now split into different tokens depending on the context (e.g. `中国語` between spaces can become one token instead of `中国` and `語`), which may change search results; rebuilding existing Lindera indexes with `traverze index --reset <FILES...>` is recommended, as they would otherwise mix tokens from both versions
 
 ### Fixed
 
