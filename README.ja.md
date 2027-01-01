@@ -19,7 +19,7 @@ Tantivy と Lindera をベースにした全文検索のためのユーティリ
 
 ## 動作要件
 
-- [Rust](https://www.rust-lang.org/tools/install) 1.85 以上(edition 2024)
+- [Rust](https://www.rust-lang.org/tools/install) 1.89 以上(edition 2024)
 
 ## インストール
 
