@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `index` and `remove` now retry the commit on a transient `PermissionDenied`, fixing intermittent failures (os error 5) on Windows caused by antivirus real-time scanning
+- `index` and `remove` no longer keep failing with `FileAlreadyExists` after a failed commit leaves a `.del` file behind; the leftover file is removed on retry
 
 ## [0.3.0] - 2026-07-11
 

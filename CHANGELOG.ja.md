@@ -14,6 +14,7 @@
 ### Fixed
 
 - 一時的な `PermissionDenied` 発生時に `index` / `remove` がコミットをリトライするよう修正（Windows でウイルス対策ソフトのリアルタイムスキャンに起因する断続的な os error 5 の解消）
+- コミットの失敗で `.del` ファイルが残ると `index` / `remove` が `FileAlreadyExists` で失敗し続ける問題を修正（リトライ時に残ったファイルを削除）
 
 ## [0.3.0] - 2026-07-11
 
