@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
 ### Changed
 
 - `QueryPreprocess::Auto` now builds the search query directly as a `BooleanQuery` from the analyzed tokens instead of assembling a query string that is re-parsed by the query parser, removing the quoting/escaping layer; result sets and scores may shift in edge cases
@@ -77,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove command for unindexing files
 - Processing time measurement for indexing and search operations
 
-[Unreleased]: https://github.com/kyow/traverze/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/kyow/traverze/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/kyow/traverze/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kyow/traverze/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kyow/traverze/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kyow/traverze/releases/tag/v0.1.0
