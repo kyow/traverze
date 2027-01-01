@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
 ### Changed
 
 - `QueryPreprocess::Auto` がクエリ文字列を組み立ててクエリパーサーで再パースする方式をやめ、解析済みトークンから `BooleanQuery` を直接構築するよう変更(クォート・エスケープ層を撤去。エッジケースで検索結果やスコアが変わる可能性あり)
@@ -77,7 +79,8 @@
 - ファイルをインデックスから削除するコマンド
 - インデックスおよび検索の処理時間計測
 
-[Unreleased]: https://github.com/kyow/traverze/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/kyow/traverze/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/kyow/traverze/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kyow/traverze/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kyow/traverze/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kyow/traverze/releases/tag/v0.1.0

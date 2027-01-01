@@ -70,14 +70,14 @@ Timing information is printed to stderr.
 
 ```toml
 [dependencies]
-traverze = "0.3"
+traverze = "0.4"
 ```
 
 Use Lindera (IPADIC) tokenizer:
 
 ```toml
 [dependencies]
-traverze = { version = "0.3", features = ["tokenizer-lindera-ipadic"] }
+traverze = { version = "0.4", features = ["tokenizer-lindera-ipadic"] }
 ```
 
 ### Minimal example
